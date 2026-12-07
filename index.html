@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Corazón de partículas</title>
+<style>
+  * { box-sizing: border-box; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: #020202;
+    font-family: Arial, Helvetica, sans-serif;
+  }
+
+  canvas { display: block; width: 100%; height: 100%; }
+
+  .firma {
+    position: fixed;
+    right: clamp(18px, 3vw, 32px);
+    bottom: clamp(18px, 3vw, 32px);
+    color: #fff;
+    font-size: clamp(16px, 1.8vw, 23px);
+    font-family: Georgia, 'Times New Roman', serif;
+    font-style: italic;
+    font-weight: 600;
+    letter-spacing: 0.7px;
+    text-shadow: 0 0 20px rgba(255,255,255,.12), 0 0 40px rgba(180,190,210,.08);
+    animation: aparecer 1.6s ease-out both;
+  }
+
+  @keyframes aparecer {
+    from { opacity: 0; transform: translateY(20px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  .musica {
+    position: fixed;
+    left: clamp(18px, 3vw, 32px);
+    bottom: clamp(18px, 3vw, 32px);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: calc(100vw - 40px);
+    padding: 10px 18px;
+    border: 1px solid rgba(255,255,255,.25);
+    border-radius: 999px;
+    background: rgba(255, 60, 110, .14);
+    color: #fff;
+    font-family: Georgia, 'Times New Roman', serif;
+    font-style: italic;
+    font-size: clamp(13px, 1.4vw, 17px);
+    cursor: pointer;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    animation: aparecer 1.6s ease-out both;
+  }
+
+  .musica:hover { background: rgba(255, 60, 110, .3); }
+
+  .musica.pulso {
+    animation: aparecer 1.6s ease-out both, latido 2s ease-in-out 1.6s infinite;
+  }
+
+  @keyframes latido {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(255, 90, 140, .55); }
+    50%      { box-shadow: 0 0 0 12px rgba(255, 90, 140, 0); }
+  }
+</style>
+</head>
+<body>
+
+<canvas id="canvas"></canvas>
+<div class="firma">Creado por: M</div>
+<button class="musica pulso" id="musica" type="button"><span>♪</span><span id="musicaTexto">Toca para activar la música</span></button>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+const TEXT = 'te amo';
+const MAX_PARTICLES = 36000;
+const PIXELS_PER_PARTICLE = 55;
+const TEXT_MAX = 10000;
+const ALPHA_FACTOR = 0.75;
+
+let width = 0, height = 0, centerX = 0, centerY = 0, scale = 1;
+let particles = [];
+let stars = [];
+let startMs = 0;
+
+let textPoints = [];
+let textMask = null;
+
+const mouse = { x: -9999, y: -9999 };
+
+function resizeCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  width = window.innerWidth;
+  height = window.innerHeight;
+
+  canvas.width = width * dpr;
+  canvas.height = height * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  centerX = width / 2;
+  centerY = height / 2 - 34;
+  scale = Math.min(width, height) / 34;
+
+  buildTextShape();
+  createParticles();
+  createStars();
+}
+
+function heartVector(t) {
+  return {
+    x: 16 * Math.pow(Math.sin(t), 3),
+    y: 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)
+  };
+}
+
+function randomBetween(min, max) {
+  return Math.random() * (max - min) + min;
+}
+
+function buildTextShape() {
+  const off = document.createElement('canvas');
+  off.width = width;
+  off.height = height;
+  const c = off.getContext('2d', { willReadFrequently: true });
+
+  const family = '"Segoe Script","Brush Script MT","Snell Roundhand","Lucida Handwriting","Apple Chancery",cursive';
+
+  c.font = `italic 700 100px ${family}`;
+  const w100 = c.measureText(TEXT).width || 1;
+  const fontSize = 100 * (scale * 22) / w100;
+  c.font = `italic 700 ${fontSize}px ${family}`;
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+
+  const tx = centerX;
+  const ty = centerY - scale * 0.5;
+
+  c.fillStyle = '#fff';
+  c.strokeStyle = '#fff';
+  c.lineJoin = 'round';
+  c.lineWidth = scale * 0.18;
+  c.fillText(TEXT, tx, ty);
+  c.strokeText(TEXT, tx, ty);
+
+  let data = c.getImageData(0, 0, width, height).data;
+  textPoints = [];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 4 + 3] > 128) textPoints.push(x, y);
+    }
+  }
+
+  c.lineWidth = scale * 0.8;
+  c.strokeText(TEXT, tx, ty);
+  data = c.getImageData(0, 0, width, height).data;
+  textMask = new Uint8Array(width * height);
+  for (let i = 0; i < textMask.length; i++) {
+    textMask[i] = data[i * 4 + 3] > 20 ? 1 : 0;
+  }
+}
+
+function inTextMask(x, y) {
+  const ix = Math.round(x), iy = Math.round(y);
+  if (!textMask || ix < 0 || iy < 0 || ix >= width || iy >= height) return false;
+  return textMask[iy * width + ix] === 1;
+}
+
+function pickColor(layer) {
+  const palettes = {
+    core: ["#fff6fb", "#ffd8e8", "#ff8ab2", "#ff5c8a"],
+    fill: ["#ff174f", "#ff2f6f", "#ff4f87", "#ff7aa5", "#ffd9e8"],
+    edge: ["#ff5c8a", "#ff7da7", "#ffd6e3", "#ffffff"],
+    glow: ["#ff4d88", "#ff7aa5", "#ffd6e8"],
+    text: ["#ffffff", "#ffffff", "#fff0f6", "#ffe3ef"]
+  };
+  const list = palettes[layer] || palettes.fill;
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+function makeParticle(layer, k, size, jitter) {
+  const t = Math.random() * Math.PI * 2;
+  const v = heartVector(t);
+  const hx = centerX + v.x * scale * k + randomBetween(-jitter, jitter);
+  const hy = centerY - v.y * scale * k + randomBetween(-jitter, jitter);
+
+  return {
+    layer,
+    homeX: hx, homeY: hy,
+    x: Math.random() * width,
+    y: Math.random() * height,
+    vx: 0, vy: 0,
+    size: size * randomBetween(0.6, 1.3),
+    color: pickColor(layer),
+    alpha: randomBetween(0.5, 1),
+    phase: Math.random() * Math.PI * 2,
+    appearAt: Math.random() < 0.25 ? Math.random() * 0.5 : randomBetween(0.5, 7)
+  };
+}
+
+function makeInsideParticle(layer, kFn, size) {
+  let p;
+  for (let i = 0; i < 8; i++) {
+    p = makeParticle(layer, kFn(), size, 0);
+    if (!inTextMask(p.homeX, p.homeY) || Math.random() > 0.88) break;
+  }
+  return p;
+}
+
+function makeTextParticle() {
+  const i = Math.floor(Math.random() * (textPoints.length / 2)) * 2;
+  const p = makeParticle('text', 1, 1.5, 0);
+  p.homeX = textPoints[i] + randomBetween(-0.7, 0.7);
+  p.homeY = textPoints[i + 1] + randomBetween(-0.7, 0.7);
+  p.alpha = randomBetween(0.65, 1);
+  p.appearAt = randomBetween(4.5, 8.5);
+  return p;
+}
+
+function createParticles() {
+  particles = [];
+  startMs = performance.now();
+  const amount = Math.min(MAX_PARTICLES, Math.floor((width * height) / PIXELS_PER_PARTICLE));
+
+  for (let i = 0; i < amount; i++) {
+    const r = Math.random();
+    if (r < 0.22)      particles.push(makeParticle('edge', 1, 1.6, 2));
+    else if (r < 0.80) particles.push(makeInsideParticle('fill', () => Math.sqrt(Math.random()), 1.4));
+    else if (r < 0.92) particles.push(makeInsideParticle('core', () => Math.random() * 0.5, 1.8));
+    else               particles.push(makeParticle('glow', randomBetween(1.05, 1.35), 1.2, 6));
+  }
+
+  const textCount = textPoints.length ? Math.min(TEXT_MAX, Math.floor(textPoints.length / 2 * 0.8)) : 0;
+  for (let i = 0; i < textCount; i++) particles.push(makeTextParticle());
+
+  particles.sort((a, b) => (a.color < b.color ? -1 : a.color > b.color ? 1 : 0));
+}
+
+function createStars() {
+  stars = [];
+  const n = Math.floor((width * height) / 9000);
+  for (let i = 0; i < n; i++) {
+    stars.push({
+      x: Math.random() * width,
+      y: Math.random() * height,
+      r: Math.random() * 1.1 + 0.2,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+}
+
+function animate(ms) {
+  const time = Math.max(0, (ms - startMs) / 1000);
+
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = 'rgba(2, 2, 2, 0.28)';
+  ctx.fillRect(0, 0, width, height);
+
+  for (const s of stars) {
+    const a = 0.25 + 0.25 * Math.sin(time * 1.5 + s.phase);
+    ctx.fillStyle = `rgba(255,255,255,${a})`;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const g = Math.min(1, Math.max(0, (time - 2.5) / 3));
+  const gather = g * g * (3 - 2 * g);
+
+  const beat = 1 + gather * (0.045 * Math.sin(time * 3) + 0.03 * Math.pow(Math.sin(time * 1.5), 8));
+  const textBeat = 1 + (beat - 1) * 0.5;
+
+  ctx.globalCompositeOperation = 'lighter';
+
+  let lastColor = null;
+
+  for (const p of particles) {
+
+    if (time < p.appearAt) continue;
+    const born = Math.min(1, (time - p.appearAt) / 0.8);
+
+    const b = p.layer === 'text' ? textBeat : beat;
+    const tx = centerX + (p.homeX - centerX) * b;
+    const ty = centerY + (p.homeY - centerY) * b;
+
+    p.vx += Math.cos(time * 0.9 + p.phase) * 0.18 * (1 - gather);
+    p.vy += Math.sin(time * 1.1 + p.phase * 1.7) * 0.18 * (1 - gather);
+
+    p.vx += (tx - p.x) * 0.035 * gather;
+    p.vy += (ty - p.y) * 0.035 * gather;
+
+    const dx = p.x - mouse.x;
+    const dy = p.y - mouse.y;
+    if (dx < 110 && dx > -110 && dy < 110 && dy > -110) {
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < 110 && dist > 0.1) {
+        const force = (110 - dist) / 110;
+        p.vx += (dx / dist) * force * 4;
+        p.vy += (dy / dist) * force * 4;
+      }
+    }
+
+    p.vx *= 0.86;
+    p.vy *= 0.86;
+    p.x += p.vx;
+    p.y += p.vy;
+
+    const tw = 0.75 + 0.25 * Math.sin(time * 4 + p.phase);
+    ctx.globalAlpha = p.alpha * tw * born * ALPHA_FACTOR * (p.layer === 'glow' ? 0.45 : 1);
+
+    if (p.color !== lastColor) { ctx.fillStyle = p.color; lastColor = p.color; }
+
+    const s = p.size * 2;
+    ctx.fillRect(p.x - p.size, p.y - p.size, s, s);
+  }
+
+  ctx.globalAlpha = 1;
+  requestAnimationFrame(animate);
+}
+
+const BPM = 66;
+const EIGHTH = 60 / BPM / 2;
+const MUSIC_VOLUME = 0.7;
+
+const chords = [
+  { root: 48, tones: [60, 64, 67, 71] },
+  { root: 45, tones: [57, 60, 64, 67] },
+  { root: 41, tones: [57, 60, 64, 65] },
+  { root: 43, tones: [59, 62, 67, 71] }
+];
+const arpPattern = [0, 1, 2, 3, 2, 1, 3, 2];
+
+let audioCtx = null, musicBus = null, musicMaster = null;
+let musicStarted = false, musicOn = false;
+let nextNoteTime = 0, stepIndex = 0;
+
+const musicBtn = document.getElementById('musica');
+const musicLabel = document.getElementById('musicaTexto');
+
+function mtof(n) {
+  return 440 * Math.pow(2, (n - 69) / 12);
+}
+
+function makeReverb() {
+  const len = Math.floor(audioCtx.sampleRate * 2.8);
+  const buf = audioCtx.createBuffer(2, len, audioCtx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buf.getChannelData(ch);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.5);
+    }
+  }
+  const conv = audioCtx.createConvolver();
+  conv.buffer = buf;
+  return conv;
+}
+
+function playBell(freq, t, dur, vol) {
+  const o1 = audioCtx.createOscillator();
+  const o2 = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  const g2 = audioCtx.createGain();
+  o1.type = 'sine';
+  o1.frequency.value = freq;
+  o2.type = 'triangle';
+  o2.frequency.value = freq * 2;
+  g2.gain.value = 0.22;
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o1.connect(g);
+  o2.connect(g2);
+  g2.connect(g);
+  g.connect(musicBus);
+  o1.start(t); o2.start(t);
+  o1.stop(t + dur + 0.05); o2.stop(t + dur + 0.05);
+}
+
+function playPad(chord, t, dur) {
+  const filter = audioCtx.createBiquadFilter();
+  const g = audioCtx.createGain();
+  filter.type = 'lowpass';
+  filter.frequency.value = 700;
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(0.05, t + 1.2);
+  g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.6);
+  filter.connect(g);
+  g.connect(musicBus);
+  for (const n of chord.tones.slice(0, 3)) {
+    for (const detune of [-6, 6]) {
+      const o = audioCtx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.value = mtof(n - 12);
+      o.detune.value = detune;
+      o.connect(filter);
+      o.start(t);
+      o.stop(t + dur + 0.7);
+    }
+  }
+}
+
+function playBass(note, t, dur) {
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = 'sine';
+  o.frequency.value = mtof(note);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(0.16, t + 0.06);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g);
+  g.connect(musicBus);
+  o.start(t);
+  o.stop(t + dur + 0.05);
+}
+
+function playStep(n, t) {
+  const bar = Math.floor(n / 8);
+  const chord = chords[bar % chords.length];
+  const pos = n % 8;
+
+  if (pos === 0) {
+    playPad(chord, t, EIGHTH * 8);
+    playBass(chord.root, t, EIGHTH * 8);
+  }
+
+  playBell(mtof(chord.tones[arpPattern[pos]] + 12), t, 1.1, pos === 0 ? 0.15 : 0.09);
+
+  if (pos === 4 && bar % 2 === 1) {
+    playBell(mtof(chord.tones[3] + 24), t, 2.2, 0.06);
+  }
+  if (pos === 6 && bar % 4 === 3) {
+    playBell(mtof(chord.tones[1] + 24), t, 2.2, 0.05);
+  }
+}
+
+function scheduleMusic() {
+  if (!audioCtx) return;
+  if (nextNoteTime < audioCtx.currentTime) nextNoteTime = audioCtx.currentTime + 0.05;
+  while (nextNoteTime < audioCtx.currentTime + 0.6) {
+    playStep(stepIndex, nextNoteTime);
+    nextNoteTime += EIGHTH;
+    stepIndex++;
+  }
+}
+
+const MUSIC_FILE = 'musica.mp3';
+let fileAudio = null, fileFade = null;
+
+function fadeFile(target, ms) {
+  clearInterval(fileFade);
+  const from = fileAudio.volume;
+  const t0 = performance.now();
+  fileFade = setInterval(() => {
+    const k = Math.min(1, (performance.now() - t0) / ms);
+    fileAudio.volume = from + (target - from) * k;
+    if (k >= 1) {
+      clearInterval(fileFade);
+      if (target === 0) fileAudio.pause();
+    }
+  }, 40);
+}
+
+function setMusicState(on) {
+  musicOn = on;
+  if (fileAudio) {
+    if (on) fileAudio.play().catch(() => {});
+    fadeFile(on ? MUSIC_VOLUME : 0, on ? 2000 : 500);
+  } else {
+    const now = audioCtx.currentTime;
+    musicMaster.gain.cancelScheduledValues(now);
+    musicMaster.gain.setValueAtTime(musicMaster.gain.value, now);
+    musicMaster.gain.linearRampToValueAtTime(on ? MUSIC_VOLUME : 0, now + (on ? 2 : 0.5));
+  }
+  musicBtn.classList.remove('pulso');
+  musicLabel.textContent = on ? 'Pausar música' : 'Activar música';
+}
+
+function startMusic() {
+  if (musicStarted) return;
+  musicStarted = true;
+
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (AC) {
+    audioCtx = new AC();
+    audioCtx.resume();
+  }
+
+  const audio = new Audio();
+  audio.loop = true;
+  audio.volume = 0;
+  audio.src = MUSIC_FILE;
+  const fallback = () => { if (!fileAudio) startSynth(); };
+  audio.addEventListener('error', fallback, { once: true });
+  audio.play().then(() => {
+    fileAudio = audio;
+    if (audioCtx) { audioCtx.close(); audioCtx = null; }
+    setMusicState(true);
+  }).catch(fallback);
+}
+
+function startSynth() {
+  if (musicMaster || !audioCtx) return;
+
+  musicMaster = audioCtx.createGain();
+  musicMaster.gain.value = 0;
+  musicMaster.connect(audioCtx.destination);
+
+  const reverb = makeReverb();
+  const wet = audioCtx.createGain();
+  wet.gain.value = 0.55;
+  reverb.connect(wet);
+  wet.connect(musicMaster);
+
+  musicBus = audioCtx.createGain();
+  musicBus.connect(musicMaster);
+  musicBus.connect(reverb);
+
+  nextNoteTime = audioCtx.currentTime + 0.15;
+  scheduleMusic();
+  setInterval(scheduleMusic, 120);
+  setMusicState(true);
+}
+
+musicBtn.addEventListener('click', () => {
+  if (!musicStarted) { startMusic(); return; }
+  if (!fileAudio && !musicMaster) return;
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  setMusicState(!musicOn);
+});
+
+function firstGesture(e) {
+  if (e.target && e.target.closest && e.target.closest('#musica')) return;
+  startMusic();
+  window.removeEventListener('pointerdown', firstGesture);
+  window.removeEventListener('keydown', firstGesture);
+}
+window.addEventListener('pointerdown', firstGesture);
+window.addEventListener('keydown', firstGesture);
+
+let resizeTimer;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(resizeCanvas, 150);
+});
+
+window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+window.addEventListener('mouseleave', () => { mouse.x = -9999; mouse.y = -9999; });
+
+window.addEventListener('touchmove', e => {
+  mouse.x = e.touches[0].clientX;
+  mouse.y = e.touches[0].clientY;
+}, { passive: true });
+window.addEventListener('touchend', () => { mouse.x = -9999; mouse.y = -9999; });
+
+resizeCanvas();
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
